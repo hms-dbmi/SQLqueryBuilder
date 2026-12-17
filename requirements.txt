@@ -1,7 +1,6 @@
-streamlit
-openai==0.28.1
+streamlit>=1.40
+openai>=1.50
 pandas
 sqlparse
-gspread
+gspread>=6.0
 google-auth
-bcrypt

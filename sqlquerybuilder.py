@@ -5,7 +5,7 @@ st.set_page_config(page_title="Cohort & SQL Assistant", layout="centered")
 # ==================== Imports ====================
 import hashlib
 import pandas as pd
-import openai
+from openai import OpenAI
 import json
 import re
 import sqlparse
@@ -15,7 +15,7 @@ from datetime import datetime
 # NEW imports for logging to Google Sheets
 import gspread
 from google.oauth2.service_account import Credentials
-import pytz
+from zoneinfo import ZoneInfo
 import unicodedata
 
 # ==================== Simple Login (public Google Sheet via CSV) ====================
@@ -68,7 +68,7 @@ def register_log(username: str, action: str, role: str = ""):
     try:
         sheet_id = st.secrets["GOOGLE_SHEET_KEY"].strip()
         ws = connect_worksheet(sheet_id, "logs")
-        tz = pytz.timezone("America/New_York")  # Boston time
+        tz = ZoneInfo("America/New_York")  # Boston time
         now = datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S")
         username_norm = unicodedata.normalize("NFKC", (username or "").strip())
         ws.append_row([now, username_norm, action, role], value_input_option="RAW")
@@ -80,7 +80,7 @@ def register_event(event: str, details: dict | None = None):
     try:
         sheet_id = st.secrets["GOOGLE_SHEET_KEY"].strip()
         ws = connect_worksheet(sheet_id, "events")
-        tz = pytz.timezone("America/New_York")
+        tz = ZoneInfo("America/New_York")
         now = datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S")
         username = unicodedata.normalize("NFKC", (st.session_state.get("username") or "").strip())
         payload = json.dumps(details or {}, ensure_ascii=False)[:5000]  # cap size
@@ -143,7 +143,9 @@ with st.sidebar:
         st.rerun()
 
 # ==================== App & API setup ====================
-openai.api_key = st.secrets["OPENAI_API_KEY"]
+# gpt-4 was retired by OpenAI (Oct 2026); the model is now configurable via secrets.
+client = OpenAI(api_key=st.secrets["OPENAI_API_KEY"])
+OPENAI_MODEL = st.secrets.get("OPENAI_MODEL", "gpt-6-luna")
 
 # ==================== Load external CSS (style.css) ====================
 def load_css():
@@ -225,16 +227,17 @@ OMOP_SCHEMA = {
 
 # ==================== Helper ====================
 def call_openai_json(prompt: str) -> dict:
-    response = openai.ChatCompletion.create(
-        model="gpt-4",
+    response = client.chat.completions.create(
+        model=OPENAI_MODEL,
         messages=[{"role": "user", "content": prompt}],
-        temperature=0
     )
-    content = response.choices[0].message.content.strip()
-    m = re.search(r"```json\s*(\{.*?\})\s*```", content, re.DOTALL)
-    if not m:
+    content = (response.choices[0].message.content or "").strip()
+    m = re.search(r"```json\s*(\{.*\})\s*```", content, re.DOTALL)
+    raw = m.group(1) if m else content
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
         raise ValueError("No valid JSON found in response.")
-    return json.loads(m.group(1))
 
 # ==================== Header ====================
 with st.container():
@@ -267,8 +270,9 @@ st.markdown('<div class="big-label">Data model</div>', unsafe_allow_html=True)
 def on_schema_change():
     register_event("schema_changed", {"schema": st.session_state.get("schema_choice")})
 schema_choice = st.radio(
-    "",
+    "Data model",
     ["i2b2", "OMOP"],
+    label_visibility="collapsed",
     horizontal=True,
     key="schema_choice",
     on_change=on_schema_change
@@ -323,7 +327,7 @@ with tab1:
                 "num_columns": len(cols),
                 "columns_sample": cols[:10],
             })
-            return _cb
+        return _cb
         
     def make_filter_cb(tbl_name: str):
         def _cb():
@@ -334,7 +338,7 @@ with tab1:
                 "filter_len": len(f),
                 "filter_preview": f[:200],
             })
-            return _cb
+        return _cb
     
     for table in selected_tables:
         st.markdown(f"### `{table}`")
@@ -368,7 +372,7 @@ with tab1:
                 "has_filter": bool(cfg["filter"]),
                 "filter_preview": (cfg["filter"] or "")[:200],
             })
-            return summary
+        return summary
 
     if st.button("Generate & Examples", key=f"generate_{schema_choice}_cohort"):
         register_event("cohort_generate_clicked", summarize_table_configs(table_configs))
